@@ -1,0 +1,148 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { Plugin } from "@opencode/plugin";
+import { parse } from "yaml";
+
+/** Agents shipped by the Super Planner plugin, in registration order. */
+export const AGENT_IDS = ["analyse-plan", "idea-generation", "checklist"] as const;
+
+export type AgentId = (typeof AGENT_IDS)[number];
+
+export type AgentMode = "primary" | "subagent" | "all";
+export type PermissionEffect = "allow" | "ask" | "deny";
+
+export interface PermissionRule {
+  action: string;
+  resource: string;
+  effect: PermissionEffect;
+}
+
+export interface AgentDefinition {
+  id: AgentId;
+  description: string;
+  mode: AgentMode;
+  color?: string;
+  permissions: PermissionRule[];
+  system: string;
+}
+
+const MODES: readonly AgentMode[] = ["primary", "subagent", "all"];
+const EFFECTS: readonly PermissionEffect[] = ["allow", "ask", "deny"];
+
+/** Actions whose `~` / `$HOME` resources OpenCode resolves against the home directory. */
+const HOME_SCOPED_ACTIONS = new Set(["read", "edit", "external_directory"]);
+
+function fail(message: string): never {
+  throw new Error(`[super-planner] ${message}`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsePermissionRule(value: unknown, file: string): PermissionRule {
+  if (!isRecord(value)) fail(`${file}: each permission must be an object`);
+  const { action, resource, effect } = value;
+  if (typeof action !== "string" || action.length === 0) fail(`${file}: permission "action" must be a non-empty string`);
+  if (typeof resource !== "string" || resource.length === 0) fail(`${file}: permission "resource" must be a non-empty string`);
+  if (typeof effect !== "string" || !EFFECTS.includes(effect as PermissionEffect)) {
+    fail(`${file}: permission "effect" must be one of ${EFFECTS.join(", ")}`);
+  }
+  return { action, resource, effect: effect as PermissionEffect };
+}
+
+/**
+ * Parse one bundled Markdown agent file: YAML frontmatter plus the system prompt body.
+ * Throws a clear error when the file is malformed so a broken install fails loudly.
+ */
+export function parseAgentMarkdown(id: AgentId, source: string): AgentDefinition {
+  const file = `agents/${id}.md`;
+  const normalized = source.replace(/^\uFEFF/, "");
+  const match = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!match) fail(`${file}: expected YAML frontmatter delimited by ---`);
+
+  const frontmatter = match[1];
+  const body = match[2];
+  if (frontmatter === undefined || body === undefined) fail(`${file}: expected YAML frontmatter and a prompt body`);
+
+  let meta: unknown;
+  try {
+    meta = parse(frontmatter);
+  } catch (error) {
+    fail(`${file}: invalid YAML frontmatter (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (!isRecord(meta)) fail(`${file}: frontmatter must be a YAML mapping`);
+
+  const { description, mode, color, permissions } = meta;
+  if (typeof description !== "string" || description.trim().length === 0) {
+    fail(`${file}: "description" must be a non-empty string`);
+  }
+  if (typeof mode !== "string" || !MODES.includes(mode as AgentMode)) {
+    fail(`${file}: "mode" must be one of ${MODES.join(", ")}`);
+  }
+  if (color !== undefined && (typeof color !== "string" || color.length === 0)) {
+    fail(`${file}: "color" must be a non-empty string when present`);
+  }
+
+  let rules: PermissionRule[] = [];
+  if (permissions !== undefined) {
+    if (!Array.isArray(permissions)) fail(`${file}: "permissions" must be a list`);
+    rules = permissions.map((rule) => parsePermissionRule(rule, file));
+  }
+
+  const system = body.trim();
+  if (system.length === 0) fail(`${file}: system prompt body must not be empty`);
+
+  return { id, description, mode: mode as AgentMode, color, permissions: rules, system };
+}
+
+/** Resolve `~` and `$HOME` prefixes for rules that act on paths, mirroring OpenCode config loading. */
+export function expandPermissionResource(rule: PermissionRule): PermissionRule {
+  if (!HOME_SCOPED_ACTIONS.has(rule.action)) return rule;
+
+  const home = homedir();
+  const resource = rule.resource;
+
+  if (resource === "~" || resource === "$HOME") return { ...rule, resource: home };
+  if (resource.startsWith("~/") || resource.startsWith("~\\")) {
+    return { ...rule, resource: join(home, resource.slice(2)) };
+  }
+  if (resource.startsWith("$HOME/") || resource.startsWith("$HOME\\")) {
+    return { ...rule, resource: join(home, resource.slice(6)) };
+  }
+  return rule;
+}
+
+async function loadAgent(id: AgentId): Promise<AgentDefinition> {
+  const url = new URL(`../agents/${id}.md`, import.meta.url);
+  return parseAgentMarkdown(id, await readFile(url, "utf8"));
+}
+
+/**
+ * Super Planner registers three agents in OpenCode:
+ * - `analyse-plan` (mode: all) plans investigations, delegating ideas and review to the two subagents.
+ * - `idea-generation` (mode: subagent) brainstorms ideas for the plan.
+ * - `checklist` (mode: subagent) checks the plan for gaps.
+ */
+export default Plugin.define({
+  id: "super-planner",
+  async setup(ctx) {
+    const definitions = await Promise.all(AGENT_IDS.map(loadAgent));
+
+    await ctx.agent.transform((editor) => {
+      for (const definition of definitions) {
+        editor.update(definition.id, (agent) => {
+          agent.description = definition.description;
+          agent.mode = definition.mode;
+          agent.system = definition.system;
+          agent.hidden = false;
+          if (definition.color !== undefined) agent.color = definition.color;
+          // Keep OpenCode's default allow rules and append the agent's own rules,
+          // matching how Markdown agents merge with global configuration.
+          agent.permissions = [...agent.permissions, ...definition.permissions.map(expandPermissionResource)];
+        });
+      }
+    });
+  },
+});
