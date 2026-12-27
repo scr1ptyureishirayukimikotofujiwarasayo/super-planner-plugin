@@ -119,6 +119,19 @@ async function loadAgent(id: AgentId): Promise<AgentDefinition> {
   return parseAgentMarkdown(id, await readFile(url, "utf8"));
 }
 
+/** Folder that holds every file for one planning session. */
+export function sessionPlanDirectory(sessionID: string): string {
+  return join(homedir(), ".opencode", "plan", sessionID);
+}
+
+/** Per-request system note that tells analyse-plan where its session folder is. */
+export const SESSION_FOLDER_INSTRUCTION = (sessionID: string): string =>
+  [
+    `Super Planner session folder: ${sessionPlanDirectory(sessionID)}`,
+    "Keep every file for this planning session in that folder, starting with plan.md (or plan.txt when plain text is requested).",
+    "Do not write plan files directly in ~/.opencode/plan/.",
+  ].join("\n");
+
 /**
  * Super Planner registers three agents in OpenCode:
  * - `analyse-plan` (mode: all) plans investigations, delegating ideas and review to the two subagents.
@@ -143,6 +156,13 @@ export default Plugin.define({
           agent.permissions = [...agent.permissions, ...definition.permissions.map(expandPermissionResource)];
         });
       }
+    });
+
+    // analyse-plan runs in a session whose ID tells it which folder to use, so name
+    // that folder on every model call instead of relying on the model to discover it.
+    await ctx.session.hook("context", (event) => {
+      if (event.agent !== "analyse-plan") return;
+      event.system.push({ type: "text", text: SESSION_FOLDER_INSTRUCTION(event.sessionID) });
     });
   },
 });

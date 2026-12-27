@@ -8,12 +8,13 @@ A planning plugin for [OpenCode](https://opencode.ai) that never plans alone.
 - **Two built-in reviewers** — one subagent adds ideas, the other checks the plan for gaps.
 - **Zero configuration** — install the plugin and the three agents are registered automatically.
 - **Model-agnostic** — agents use whatever model the parent session is using.
+- **Session folders** — every planning session gets its own folder, `~/.opencode/plan/<session-id>/`, so plan files never scatter across the plan directory.
 
 ## Agents
 
 | Agent | Mode | Role |
 | --- | --- | --- |
-| `analyse-plan` | `all` (primary or subagent) | Investigates the codebase, generates ideas, drafts the plan, acts on the checklist review, and saves the plan to `~/.opencode/plan/`. |
+| `analyse-plan` | `all` (primary or subagent) | Investigates the codebase, generates ideas, drafts the plan, acts on the checklist review, and saves the session's files in `~/.opencode/plan/<session-id>/`. |
 | `idea-generation` | `subagent` | Brainstorms concrete ideas across safe, strong, and wild directions, with one top pick. |
 | `checklist` | `subagent` | Reviews a draft plan and returns what it covers (`- [x]`) and what is still missing (`- [ ]`), ranked must / should / nice to have. |
 
@@ -23,7 +24,7 @@ A planning plugin for [OpenCode](https://opencode.ai) that never plans alone.
 2. **Generate ideas** — launch `idea-generation` with a self-contained brief; fold the strongest ideas into the plan.
 3. **Draft the plan** — findings, assumptions, ideas, ordered steps, and risks.
 4. **Check the plan** — launch `checklist` with the draft; add missing must-have items and anything else worth including.
-5. **Save** — write the final plan to `~/.opencode/plan/<slug>.md` (or `.txt`).
+5. **Save** — write the plan to `~/.opencode/plan/<session-id>/plan.md` (or `plan.txt`), keeping every other file for that session in the same folder.
 
 `analyse-plan` may launch only these two subagents. Both subagents are read-only and cannot launch other agents.
 
@@ -67,7 +68,7 @@ Select the **analyse-plan** agent (or ask your primary agent to use it) and desc
 
 > Use analyse-plan to plan adding OAuth login to this app.
 
-The agent will investigate, generate ideas, review its own draft with the checklist subagent, and save the finished plan. The reply includes:
+The agent will investigate, generate ideas, review its own draft with the checklist subagent, and save the finished plan to `~/.opencode/plan/<session-id>/plan.md`. All files for that session stay together in its folder; nothing is written directly in `~/.opencode/plan/`. The reply names the folder and includes:
 
 - **Findings** — what matters, with file paths and line references
 - **Assumptions** — anything unverified
@@ -80,7 +81,7 @@ The agent will investigate, generate ideas, review its own draft with the checkl
 
 The plugin registers the agents with the same rules they use as Markdown agents:
 
-- `analyse-plan` denies edits everywhere except `~/.opencode/plan/*.md` and `~/.opencode/plan/*.txt`, and denies shell commands, image generation, UI tools, and all subagents except `idea-generation` and `checklist`.
+- `analyse-plan` denies edits everywhere except files inside a session folder (`~/.opencode/plan/*/*`), and denies shell commands, image generation, UI tools, and all subagents except `idea-generation` and `checklist`. It cannot write directly in `~/.opencode/plan/`.
 - `idea-generation` and `checklist` deny edits, shell commands, subagents, image generation, and UI tools. They can read files and search the web.
 
 OpenCode's built-in permission defaults still apply on top of these rules.
@@ -93,12 +94,14 @@ agents/
   idea-generation.md   # idea subagent
   checklist.md         # checklist-review subagent
 src/
-  index.ts             # plugin entry point; loads and registers the agents
+  index.ts             # plugin entry point; registers agents and injects the session folder
 test/
-  index.test.ts        # parser, permissions, and registration tests
+  index.test.ts        # parser, permissions, session-folder, and registration tests
 ```
 
 Agent prompts and permissions live in the `agents/*.md` files. The plugin reads and registers them when it loads, so you can edit those files to tune the agents, then reload OpenCode.
+
+The plugin also adds a short system note to `analyse-plan` sessions naming that session's folder, `~/.opencode/plan/<session-id>/`, so the planner always knows where its files belong. Without the plugin, the Markdown agent reads the session ID itself when it can and falls back to a topic slug.
 
 ## Development
 

@@ -5,8 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import plugin, {
   AGENT_IDS,
+  SESSION_FOLDER_INSTRUCTION,
   expandPermissionResource,
   parseAgentMarkdown,
+  sessionPlanDirectory,
   type AgentDefinition,
 } from "../src/index.ts";
 
@@ -29,6 +31,16 @@ test("bundled agent files parse with expected modes and permissions", async () =
   assert.equal(byId["idea-generation"]?.mode, "subagent");
   assert.equal(byId["checklist"]?.mode, "subagent");
 
+  const editRules = byId["analyse-plan"]?.permissions.filter((rule) => rule.action === "edit") ?? [];
+  assert.deepEqual(editRules, [
+    { action: "edit", resource: "*", effect: "deny" },
+    { action: "edit", resource: "~/.opencode/plan/*/*", effect: "allow" },
+  ]);
+  assert.deepEqual(
+    byId["analyse-plan"]?.permissions.filter((rule) => rule.action === "external_directory"),
+    [{ action: "external_directory", resource: "~/.opencode/plan/**", effect: "allow" }],
+  );
+
   const subagents = byId["analyse-plan"]?.permissions.filter((rule) => rule.action === "subagent") ?? [];
   assert.deepEqual(
     subagents.map((rule) => [rule.resource, rule.effect]),
@@ -41,17 +53,18 @@ test("bundled agent files parse with expected modes and permissions", async () =
 
   assert.ok(byId["analyse-plan"]?.system.includes("checklist"));
   assert.ok(byId["analyse-plan"]?.system.includes("idea-generation"));
+  assert.ok(byId["analyse-plan"]?.system.includes("~/.opencode/plan/<session-id>/"));
 });
 
 test("expandPermissionResource resolves home paths only for path actions", () => {
-  assert.deepEqual(expandPermissionResource({ action: "edit", resource: "~/.opencode/plan/*.md", effect: "allow" }), {
+  assert.deepEqual(expandPermissionResource({ action: "edit", resource: "~/.opencode/plan/*/*", effect: "allow" }), {
     action: "edit",
-    resource: join(homedir(), ".opencode", "plan", "*.md"),
+    resource: join(homedir(), ".opencode", "plan", "*", "*"),
     effect: "allow",
   });
-  assert.deepEqual(expandPermissionResource({ action: "edit", resource: "~/.opencode/plan/*.txt", effect: "allow" }), {
-    action: "edit",
-    resource: join(homedir(), ".opencode", "plan", "*.txt"),
+  assert.deepEqual(expandPermissionResource({ action: "external_directory", resource: "~/.opencode/plan/**", effect: "allow" }), {
+    action: "external_directory",
+    resource: join(homedir(), ".opencode", "plan", "**"),
     effect: "allow",
   });
   assert.deepEqual(expandPermissionResource({ action: "subagent", resource: "~/*", effect: "deny" }), {
@@ -59,6 +72,14 @@ test("expandPermissionResource resolves home paths only for path actions", () =>
     resource: "~/*",
     effect: "deny",
   });
+});
+
+test("each session gets its own folder under the plan directory", () => {
+  const directory = sessionPlanDirectory("ses_abc123");
+  assert.equal(directory, join(homedir(), ".opencode", "plan", "ses_abc123"));
+  assert.match(SESSION_FOLDER_INSTRUCTION("ses_abc123"), /ses_abc123/);
+  assert.match(SESSION_FOLDER_INSTRUCTION("ses_abc123"), /plan\.md/);
+  assert.match(SESSION_FOLDER_INSTRUCTION("ses_abc123"), /Do not write plan files directly in ~\/\.opencode\/plan\//);
 });
 
 test("parseAgentMarkdown rejects malformed files", () => {
@@ -73,7 +94,7 @@ test("parseAgentMarkdown rejects malformed files", () => {
   );
 });
 
-test("setup registers all three agents through ctx.agent.transform", async () => {
+test("setup registers agents and injects the session folder for analyse-plan only", async () => {
   const definitions = await loadDefinitions();
 
   const agents = new Map<string, Record<string, unknown>>();
@@ -92,6 +113,10 @@ test("setup registers all three agents through ctx.agent.transform", async () =>
     },
   };
 
+  type ContextEvent = { agent: string; sessionID: string; system: { type: "text"; text: string }[] };
+  type ContextHook = (event: ContextEvent) => void;
+  let contextHook: ContextHook | undefined;
+
   await plugin.setup({
     agent: {
       async transform(callback: (value: typeof editor) => void) {
@@ -99,7 +124,14 @@ test("setup registers all three agents through ctx.agent.transform", async () =>
         return { async dispose() {} };
       },
     },
-  } as Parameters<typeof plugin.setup>[0]);
+    session: {
+      async hook(name: string, callback: ContextHook) {
+        assert.equal(name, "context");
+        contextHook = callback;
+        return { async dispose() {} };
+      },
+    },
+  } as unknown as Parameters<typeof plugin.setup>[0]);
 
   assert.deepEqual([...agents.keys()].sort(), [...AGENT_IDS].sort());
   for (const definition of definitions) {
@@ -115,4 +147,16 @@ test("setup registers all three agents through ctx.agent.transform", async () =>
       definition.permissions.map(expandPermissionResource),
     );
   }
+
+  assert.ok(contextHook, "expected a context hook to be registered");
+
+  const plannerSystem: { type: "text"; text: string }[] = [];
+  contextHook({ agent: "analyse-plan", sessionID: "ses_test123", system: plannerSystem });
+  assert.deepEqual(plannerSystem, [
+    { type: "text", text: SESSION_FOLDER_INSTRUCTION("ses_test123") },
+  ]);
+
+  const otherSystem: { type: "text"; text: string }[] = [];
+  contextHook({ agent: "build", sessionID: "ses_test123", system: otherSystem });
+  assert.deepEqual(otherSystem, []);
 });
