@@ -5,12 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import plugin, {
   AGENT_IDS,
-  CODING_SESSION_INSTRUCTION,
   SESSION_FOLDER_INSTRUCTION,
   expandPermissionResource,
   parseAgentMarkdown,
-  sessionCodingDirectory,
-  sessionPlanDirectory,
+  sessionDirectory,
   type AgentDefinition,
 } from "../src/index.ts";
 
@@ -48,11 +46,11 @@ test("bundled agent files parse with expected modes and permissions", async () =
   const editRules = byId["analyse-plan"]?.permissions.filter((rule) => rule.action === "edit") ?? [];
   assert.deepEqual(editRules, [
     { action: "edit", resource: "*", effect: "deny" },
-    { action: "edit", resource: "~/.opencode/plan/*/*", effect: "allow" },
+    { action: "edit", resource: "~/.opencode/sessions/*/*", effect: "allow" },
   ]);
   assert.deepEqual(
     byId["analyse-plan"]?.permissions.filter((rule) => rule.action === "external_directory"),
-    [{ action: "external_directory", resource: "~/.opencode/plan/**", effect: "allow" }],
+    [{ action: "external_directory", resource: "~/.opencode/sessions/**", effect: "allow" }],
   );
 
   const subagents = byId["analyse-plan"]?.permissions.filter((rule) => rule.action === "subagent") ?? [];
@@ -67,7 +65,7 @@ test("bundled agent files parse with expected modes and permissions", async () =
 
   assert.ok(byId["analyse-plan"]?.system.includes("checklist"));
   assert.ok(byId["analyse-plan"]?.system.includes("idea-generation"));
-  assert.ok(byId["analyse-plan"]?.system.includes("~/.opencode/plan/<session-id>/"));
+  assert.ok(byId["analyse-plan"]?.system.includes("~/.opencode/sessions/<session-id>/"));
 
   const osCoderSubagents = byId["os-coder"]?.permissions.filter((rule) => rule.action === "subagent") ?? [];
   assert.deepEqual(
@@ -88,7 +86,7 @@ test("bundled agent files parse with expected modes and permissions", async () =
     byId["coding-rules-maker"]?.permissions.filter((rule) => rule.action === "edit"),
     [
       { action: "edit", resource: "*", effect: "deny" },
-      { action: "edit", resource: "~/.opencode/os-coder/*/coding-rules.md", effect: "allow" },
+      { action: "edit", resource: "~/.opencode/sessions/*/coding-rules.md", effect: "allow" },
     ],
   );
   assert.deepEqual(
@@ -97,24 +95,26 @@ test("bundled agent files parse with expected modes and permissions", async () =
   );
   assert.deepEqual(
     byId["code-writer"]?.permissions.filter((rule) => rule.action === "edit"),
-    [{ action: "edit", resource: "~/.opencode/os-coder/**", effect: "deny" }],
+    [{ action: "edit", resource: "~/.opencode/sessions/**", effect: "deny" }],
   );
 
   for (const id of ["os-coder", "coding-rules-maker", "error-checker", "code-writer"] as const) {
     assert.ok(byId[id]?.system.includes("coding-rules"), `${id} prompt should mention coding-rules`);
   }
-  assert.ok(byId["os-coder"]?.system.includes("~/.opencode/os-coder/<session-id>/"));
+  assert.ok(byId["os-coder"]?.system.includes("~/.opencode/sessions/<session-id>/"));
+  assert.ok(byId["coding-rules-maker"]?.system.includes("~/.opencode/sessions/<session-id>/"));
+  assert.ok(byId["coding-rules-maker"]?.system.includes("plan.md"));
 });
 
 test("expandPermissionResource resolves home paths only for path actions", () => {
-  assert.deepEqual(expandPermissionResource({ action: "edit", resource: "~/.opencode/plan/*/*", effect: "allow" }), {
+  assert.deepEqual(expandPermissionResource({ action: "edit", resource: "~/.opencode/sessions/*/*", effect: "allow" }), {
     action: "edit",
-    resource: join(homedir(), ".opencode", "plan", "*", "*"),
+    resource: join(homedir(), ".opencode", "sessions", "*", "*"),
     effect: "allow",
   });
-  assert.deepEqual(expandPermissionResource({ action: "external_directory", resource: "~/.opencode/plan/**", effect: "allow" }), {
+  assert.deepEqual(expandPermissionResource({ action: "external_directory", resource: "~/.opencode/sessions/**", effect: "allow" }), {
     action: "external_directory",
-    resource: join(homedir(), ".opencode", "plan", "**"),
+    resource: join(homedir(), ".opencode", "sessions", "**"),
     effect: "allow",
   });
   assert.deepEqual(expandPermissionResource({ action: "subagent", resource: "~/*", effect: "deny" }), {
@@ -124,21 +124,16 @@ test("expandPermissionResource resolves home paths only for path actions", () =>
   });
 });
 
-test("each session gets its own folder under the plan directory", () => {
-  const directory = sessionPlanDirectory("ses_abc123");
-  assert.equal(directory, join(homedir(), ".opencode", "plan", "ses_abc123"));
-  assert.match(SESSION_FOLDER_INSTRUCTION("ses_abc123"), /ses_abc123/);
-  assert.match(SESSION_FOLDER_INSTRUCTION("ses_abc123"), /plan\.md/);
-  assert.match(SESSION_FOLDER_INSTRUCTION("ses_abc123"), /Do not write plan files directly in ~\/\.opencode\/plan\//);
-});
-
-test("each coding session gets its own folder under the os-coder directory", () => {
-  const directory = sessionCodingDirectory("ses_abc123");
-  assert.equal(directory, join(homedir(), ".opencode", "os-coder", "ses_abc123"));
-  const instruction = CODING_SESSION_INSTRUCTION("ses_abc123");
+test("planning and coding share one folder per session", () => {
+  const directory = sessionDirectory("ses_abc123");
+  assert.equal(directory, join(homedir(), ".opencode", "sessions", "ses_abc123"));
+  const instruction = SESSION_FOLDER_INSTRUCTION("ses_abc123");
   assert.match(instruction, /ses_abc123/);
-  assert.match(instruction, /coding-rules-maker/);
+  assert.match(instruction, /plan\.md/);
+  assert.match(instruction, /plan\.txt/);
   assert.match(instruction, /coding-rules\.md/);
+  assert.match(instruction, /Planning and coding share this folder/);
+  assert.match(instruction, /Do not write session files anywhere else/);
 });
 
 test("parseAgentMarkdown rejects malformed files", () => {
@@ -218,8 +213,9 @@ test("setup registers agents and injects session folders for the orchestrators o
   const coderSystem: { type: "text"; text: string }[] = [];
   contextHook({ agent: "os-coder", sessionID: "ses_test123", system: coderSystem });
   assert.deepEqual(coderSystem, [
-    { type: "text", text: CODING_SESSION_INSTRUCTION("ses_test123") },
+    { type: "text", text: SESSION_FOLDER_INSTRUCTION("ses_test123") },
   ]);
+  assert.deepEqual(plannerSystem, coderSystem);
 
   const otherSystem: { type: "text"; text: string }[] = [];
   contextHook({ agent: "build", sessionID: "ses_test123", system: otherSystem });

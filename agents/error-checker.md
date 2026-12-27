@@ -13,7 +13,7 @@ permissions:
     resource: "*"
     effect: deny
   - action: external_directory
-    resource: "~/.opencode/os-coder/**"
+    resource: "~/.opencode/sessions/**"
     effect: allow
   - action: generate_image
     resource: "*"

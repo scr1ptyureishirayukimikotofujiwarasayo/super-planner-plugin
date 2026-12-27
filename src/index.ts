@@ -127,30 +127,17 @@ async function loadAgent(id: AgentId): Promise<AgentDefinition> {
   return parseAgentMarkdown(id, await readFile(url, "utf8"));
 }
 
-/** Folder that holds every file for one planning session. */
-export function sessionPlanDirectory(sessionID: string): string {
-  return join(homedir(), ".opencode", "plan", sessionID);
+/** Shared folder that holds every file for one OpenCode session: plans, coding rules, and notes. */
+export function sessionDirectory(sessionID: string): string {
+  return join(homedir(), ".opencode", "sessions", sessionID);
 }
 
-/** Per-request system note that tells analyse-plan where its session folder is. */
+/** Per-request system note that tells both orchestrators where the shared session folder is. */
 export const SESSION_FOLDER_INSTRUCTION = (sessionID: string): string =>
   [
-    `Super Planner session folder: ${sessionPlanDirectory(sessionID)}`,
-    "Keep every file for this planning session in that folder, starting with plan.md (or plan.txt when plain text is requested).",
-    "Do not write plan files directly in ~/.opencode/plan/.",
-  ].join("\n");
-
-/** Folder that holds every rules and review file for one OS-coder session. */
-export function sessionCodingDirectory(sessionID: string): string {
-  return join(homedir(), ".opencode", "os-coder", sessionID);
-}
-
-/** Per-request system note that tells OS-coder where its coding session folder is. */
-export const CODING_SESSION_INSTRUCTION = (sessionID: string): string =>
-  [
-    `OS-coder session folder: ${sessionCodingDirectory(sessionID)}`,
-    `coding-rules-maker must save the coding rules to ${join(sessionCodingDirectory(sessionID), "coding-rules.md")}.`,
-    "Keep every file for this coding session in that folder and do not scatter session files elsewhere.",
+    `Super Planner session folder: ${sessionDirectory(sessionID)}`,
+    "Keep every file for this session in that folder: the plan (plan.md, or plan.txt when plain text is requested), the coding rules (coding-rules.md), and any supporting notes. Planning and coding share this folder.",
+    "Do not write session files anywhere else.",
   ].join("\n");
 
 /**
@@ -188,10 +175,8 @@ export default Plugin.define({
     // The orchestrators run in a session whose ID tells them which folder to use, so
     // name that folder on every model call instead of relying on the model to discover it.
     await ctx.session.hook("context", (event) => {
-      if (event.agent === "analyse-plan") {
+      if (event.agent === "analyse-plan" || event.agent === "os-coder") {
         event.system.push({ type: "text", text: SESSION_FOLDER_INSTRUCTION(event.sessionID) });
-      } else if (event.agent === "os-coder") {
-        event.system.push({ type: "text", text: CODING_SESSION_INSTRUCTION(event.sessionID) });
       }
     });
   },
