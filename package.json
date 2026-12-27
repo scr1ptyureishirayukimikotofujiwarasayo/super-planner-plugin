@@ -1,7 +1,7 @@
 {
   "name": "opencode-super-planner",
-  "version": "0.1.0",
-  "description": "Super Planner plugin for OpenCode: an analyse-plan agent that generates ideas and checks its plans for gaps using dedicated subagents.",
+  "version": "0.2.0",
+  "description": "Super Planner plugin for OpenCode: analyse-plan with idea and checklist subagents, plus OS-coder for one-shot coding with rules, writer, and error-checker subagents.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -12,7 +12,10 @@
     "planner",
     "planning",
     "brainstorming",
-    "checklist"
+    "checklist",
+    "coding",
+    "code-generation",
+    "one-shot-coding"
   ],
   "exports": {
     ".": {

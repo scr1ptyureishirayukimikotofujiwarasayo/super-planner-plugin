@@ -1,14 +1,15 @@
 # Super Planner Plugin
 
-A planning plugin for [OpenCode](https://opencode.ai) that never plans alone.
+A planning and one-shot coding plugin for [OpenCode](https://opencode.ai).
 
-`analyse-plan` investigates the problem, asks an **idea-generation** subagent for fresh ideas, drafts a plan, and then hands the draft to a **checklist** subagent that looks for what is missing. Only then does it save the finished plan.
+- **Planning** — `analyse-plan` investigates a problem, asks an **idea-generation** subagent for fresh ideas, drafts a plan, and hands the draft to a **checklist** subagent that finds what is missing.
+- **One-shot coding** — `os-coder` takes a coding request from brief to checked code in a single run: **coding-rules-maker** writes the session's coding rules, **code-writer** implements the code, and **error-checker** verifies the code against those rules.
 
-- **Read-only by design** — the agents never edit project files or run shell commands.
-- **Two built-in reviewers** — one subagent adds ideas, the other checks the plan for gaps.
-- **Zero configuration** — install the plugin and the three agents are registered automatically.
+- **Read-only planning** — the planning agents never edit project files or run shell commands.
+- **Layered coding** — rules, implementation, and review are separate agents with narrow permissions.
+- **Session folders** — plans live in `~/.opencode/plan/<session-id>/`; coding rules and session files live in `~/.opencode/os-coder/<session-id>/`.
+- **Zero configuration** — install the plugin and all seven agents are registered automatically.
 - **Model-agnostic** — agents use whatever model the parent session is using.
-- **Session folders** — every planning session gets its own folder, `~/.opencode/plan/<session-id>/`, so plan files never scatter across the plan directory.
 
 ## Agents
 
@@ -17,6 +18,10 @@ A planning plugin for [OpenCode](https://opencode.ai) that never plans alone.
 | `analyse-plan` | `all` (primary or subagent) | Investigates the codebase, generates ideas, drafts the plan, acts on the checklist review, and saves the session's files in `~/.opencode/plan/<session-id>/`. |
 | `idea-generation` | `subagent` | Brainstorms concrete ideas across safe, strong, and wild directions, with one top pick. |
 | `checklist` | `subagent` | Reviews a draft plan and returns what it covers (`- [x]`) and what is still missing (`- [ ]`), ranked must / should / nice to have. |
+| `os-coder` | `primary` | One-shot coding orchestrator. Runs the rules → code → check pipeline for a coding request without asking follow-up questions. |
+| `coding-rules-maker` | `subagent` | Produces a focused list of coding rules for the language, tooling, and task, saved to `~/.opencode/os-coder/<session-id>/coding-rules.md`. |
+| `code-writer` | `subagent` | Writes the code for the task following the session's coding rules, then validates it. |
+| `error-checker` | `subagent` | Checks whether the written code follows every rule in `coding-rules.md` and reports violations with file/line evidence. |
 
 ### How a planning run works
 
@@ -26,7 +31,18 @@ A planning plugin for [OpenCode](https://opencode.ai) that never plans alone.
 4. **Check the plan** — launch `checklist` with the draft; add missing must-have items and anything else worth including.
 5. **Save** — write the plan to `~/.opencode/plan/<session-id>/plan.md` (or `plan.txt`), keeping every other file for that session in the same folder.
 
-`analyse-plan` may launch only these two subagents. Both subagents are read-only and cannot launch other agents.
+`analyse-plan` may launch only `idea-generation` and `checklist`. Both subagents are read-only and cannot launch other agents.
+
+### How a one-shot coding run works
+
+1. **Scope** — `os-coder` reads the request, locates the project root, and notes the language, tooling, and files the task touches.
+2. **Make the rules** — launch `coding-rules-maker` with the task, project path, and exact rules path. It inspects the language, framework, and existing conventions, then writes `~/.opencode/os-coder/<session-id>/coding-rules.md`.
+3. **Write the code** — launch `code-writer` with the task, acceptance criteria, and rules file path. It implements the code, runs available builds/tests/linters, and reports changed files.
+4. **Check the code** — launch `error-checker` with the rules path and changed files. It checks the code rule by rule and reports `PASS` or `FAIL` with must-fix and should-fix violations.
+5. **Fix loop** — if there are must-fix violations, `os-coder` sends them back to `code-writer` and re-runs `error-checker`, for at most 2 fix rounds.
+6. **Report** — `os-coder` reports what was built, the files changed, the rules path, the checker verdict, validation results, and any remaining issues.
+
+`os-coder` never edits files or runs shell commands itself, and may launch only `coding-rules-maker`, `code-writer`, and `error-checker`. `code-writer` is the only agent that changes project code.
 
 ## Install
 
@@ -64,7 +80,9 @@ Config changes reload live; no restart is needed.
 
 ## Usage
 
-Select the **analyse-plan** agent (or ask your primary agent to use it) and describe what you want planned. For example:
+### Planning
+
+Select the **analyse-plan** agent (or ask your primary agent to use it) and describe what you want planned:
 
 > Use analyse-plan to plan adding OAuth login to this app.
 
@@ -77,12 +95,24 @@ The agent will investigate, generate ideas, review its own draft with the checkl
 - **Plan** — numbered, concrete steps
 - **Risks / open questions** — only when real ones exist
 
+### One-shot coding
+
+Select the **OS-coder** agent (`os-coder`) and describe the coding task:
+
+> Build a command-line todo app in Python with JSON file storage, add/edit/delete/list commands, and tests.
+
+OS-coder will generate the session's coding rules, write the code, check it against the rules, fix reported violations, and return a report. The session's rules file is saved at `~/.opencode/os-coder/<session-id>/coding-rules.md`; any other session files stay in that same folder. The reply includes the files changed, the rules path, the checker verdict, validation results, and assumptions.
+
 ## Permissions
 
 The plugin registers the agents with the same rules they use as Markdown agents:
 
-- `analyse-plan` denies edits everywhere except files inside a session folder (`~/.opencode/plan/*/*`), and denies shell commands, image generation, UI tools, and all subagents except `idea-generation` and `checklist`. It cannot write directly in `~/.opencode/plan/`.
+- `analyse-plan` denies edits everywhere except files inside a plan session folder (`~/.opencode/plan/*/*`), and denies shell commands, image generation, UI tools, and all subagents except `idea-generation` and `checklist`. It cannot write directly in `~/.opencode/plan/`.
 - `idea-generation` and `checklist` deny edits, shell commands, subagents, image generation, and UI tools. They can read files and search the web.
+- `os-coder` denies edits and shell commands, and allows only `coding-rules-maker`, `code-writer`, and `error-checker` as subagents. It is a read-only orchestrator.
+- `coding-rules-maker` can edit only `~/.opencode/os-coder/*/coding-rules.md`; it cannot edit anything else or run shell commands.
+- `error-checker` is read-only: no edits, shell commands, or subagents.
+- `code-writer` can edit project files and run shell commands to implement and validate code. It cannot modify anything under `~/.opencode/os-coder/` and cannot launch subagents.
 
 OpenCode's built-in permission defaults still apply on top of these rules.
 
@@ -90,18 +120,22 @@ OpenCode's built-in permission defaults still apply on top of these rules.
 
 ```text
 agents/
-  analyse-plan.md      # primary planner, orchestrates the subagents
-  idea-generation.md   # idea subagent
-  checklist.md         # checklist-review subagent
+  analyse-plan.md        # planner; orchestrates idea-generation and checklist
+  idea-generation.md     # idea subagent
+  checklist.md           # checklist-review subagent
+  os-coder.md            # one-shot coding orchestrator
+  coding-rules-maker.md  # writes the session's coding-rules.md
+  code-writer.md         # implements the code from the rules
+  error-checker.md       # checks the code against the rules file
 src/
-  index.ts             # plugin entry point; registers agents and injects the session folder
+  index.ts               # plugin entry point; registers agents and injects session folders
 test/
-  index.test.ts        # parser, permissions, session-folder, and registration tests
+  index.test.ts          # parser, permissions, session-folder, and registration tests
 ```
 
 Agent prompts and permissions live in the `agents/*.md` files. The plugin reads and registers them when it loads, so you can edit those files to tune the agents, then reload OpenCode.
 
-The plugin also adds a short system note to `analyse-plan` sessions naming that session's folder, `~/.opencode/plan/<session-id>/`, so the planner always knows where its files belong. Without the plugin, the Markdown agent reads the session ID itself when it can and falls back to a topic slug.
+The plugin also adds a short system note to `analyse-plan` and `os-coder` sessions naming that session's folder (`~/.opencode/plan/<session-id>/` or `~/.opencode/os-coder/<session-id>/`), so the orchestrators always know where their files belong. Without the plugin, the Markdown agents read the session ID themselves when they can and fall back to a topic slug.
 
 ## Development
 

@@ -5,7 +5,15 @@ import { Plugin } from "@opencode/plugin";
 import { parse } from "yaml";
 
 /** Agents shipped by the Super Planner plugin, in registration order. */
-export const AGENT_IDS = ["analyse-plan", "idea-generation", "checklist"] as const;
+export const AGENT_IDS = [
+  "analyse-plan",
+  "idea-generation",
+  "checklist",
+  "os-coder",
+  "coding-rules-maker",
+  "error-checker",
+  "code-writer",
+] as const;
 
 export type AgentId = (typeof AGENT_IDS)[number];
 
@@ -132,11 +140,30 @@ export const SESSION_FOLDER_INSTRUCTION = (sessionID: string): string =>
     "Do not write plan files directly in ~/.opencode/plan/.",
   ].join("\n");
 
+/** Folder that holds every rules and review file for one OS-coder session. */
+export function sessionCodingDirectory(sessionID: string): string {
+  return join(homedir(), ".opencode", "os-coder", sessionID);
+}
+
+/** Per-request system note that tells OS-coder where its coding session folder is. */
+export const CODING_SESSION_INSTRUCTION = (sessionID: string): string =>
+  [
+    `OS-coder session folder: ${sessionCodingDirectory(sessionID)}`,
+    `coding-rules-maker must save the coding rules to ${join(sessionCodingDirectory(sessionID), "coding-rules.md")}.`,
+    "Keep every file for this coding session in that folder and do not scatter session files elsewhere.",
+  ].join("\n");
+
 /**
- * Super Planner registers three agents in OpenCode:
+ * Super Planner registers seven agents in OpenCode:
+ * Planning:
  * - `analyse-plan` (mode: all) plans investigations, delegating ideas and review to the two subagents.
  * - `idea-generation` (mode: subagent) brainstorms ideas for the plan.
  * - `checklist` (mode: subagent) checks the plan for gaps.
+ * One-shot coding:
+ * - `os-coder` (mode: primary) takes a coding task from brief to checked code in one run.
+ * - `coding-rules-maker` (mode: subagent) writes the session's coding rules file.
+ * - `code-writer` (mode: subagent) implements the code.
+ * - `error-checker` (mode: subagent) checks the code against the rules file.
  */
 export default Plugin.define({
   id: "super-planner",
@@ -158,11 +185,14 @@ export default Plugin.define({
       }
     });
 
-    // analyse-plan runs in a session whose ID tells it which folder to use, so name
-    // that folder on every model call instead of relying on the model to discover it.
+    // The orchestrators run in a session whose ID tells them which folder to use, so
+    // name that folder on every model call instead of relying on the model to discover it.
     await ctx.session.hook("context", (event) => {
-      if (event.agent !== "analyse-plan") return;
-      event.system.push({ type: "text", text: SESSION_FOLDER_INSTRUCTION(event.sessionID) });
+      if (event.agent === "analyse-plan") {
+        event.system.push({ type: "text", text: SESSION_FOLDER_INSTRUCTION(event.sessionID) });
+      } else if (event.agent === "os-coder") {
+        event.system.push({ type: "text", text: CODING_SESSION_INSTRUCTION(event.sessionID) });
+      }
     });
   },
 });
